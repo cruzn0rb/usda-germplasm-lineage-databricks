@@ -1,0 +1,46 @@
+# Declarative Automation Bundle (formerly Databricks Asset Bundles): `databricks bundle deploy -t dev`
+# Same job that 99_run_end_to_end.py creates through the SDK.
+bundle:
+  name: usda_germplasm_lineage
+variables:
+  catalog: {default: workspace}
+  schema: {default: seed_lineage}
+resources:
+  jobs:
+    germplasm_lineage_edge_to_gold:
+      name: "[${bundle.target}] USDA germplasm lineage - edge to gold"
+      max_concurrent_runs: 1
+      parameters:
+        - {name: catalog, default: "${var.catalog}"}
+        - {name: schema, default: "${var.schema}"}
+        - {name: reset, default: "false"}
+        - {name: registry_wave, default: "0"}
+        - {name: wave, default: "1"}
+        - {name: stage, default: "1"}
+        - {name: threshold_pp, default: "0"}
+      tasks:                       # serverless: no cluster spec needed
+        - task_key: setup
+          notebook_task: {notebook_path: ./00_setup_data_model.py}
+        - task_key: registry_sync
+          depends_on: [{task_key: setup}]
+          notebook_task: {notebook_path: ./01_registry_sync.py}
+        - task_key: simulate_edge_wave
+          depends_on: [{task_key: registry_sync}]
+          notebook_task: {notebook_path: ./02_edge_device_simulator.py}
+        - task_key: stream_bronze_silver
+          depends_on: [{task_key: simulate_edge_wave}]
+          notebook_task: {notebook_path: ./03_stream_bronze_silver.py}
+          max_retries: 2           # checkpoints make retries exactly-once
+        - task_key: replay_quarantine
+          depends_on: [{task_key: stream_bronze_silver}]
+          notebook_task: {notebook_path: ./04_replay_quarantine.py}
+        - task_key: gold_lineage_drift
+          depends_on: [{task_key: replay_quarantine}]
+          notebook_task: {notebook_path: ./05_gold_lineage_drift.py}
+        - task_key: validate
+          depends_on: [{task_key: gold_lineage_drift}]
+          notebook_task: {notebook_path: ./06_validate_results.py}
+      # Production: drop simulate_edge_wave, add a file-arrival trigger on the landing Volume,
+      # or replace the landing zone with Zerobus Ingest writing straight to bronze.
+targets:
+  dev: {mode: development, default: true}
